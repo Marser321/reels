@@ -41,10 +41,10 @@ export function ScriptBlock({ bloque, index, onActualizar, onRegenerarBloque, is
       {/* Badge del tipo de bloque */}
       <div className="flex items-center gap-2 mb-2">
         <span className={cn(
-          'text-xs font-semibold px-2.5 py-1 rounded-full border',
-          COLOR_BLOQUE[bloque.tipo]
+          'text-xs font-semibold px-[8px] py-[3px] rounded-full border',
+          COLOR_BLOQUE[bloque.tipo] || 'bg-slate-950/30 text-slate-400 border-slate-800/30'
         )}>
-          {NOMBRE_BLOQUE[bloque.tipo]}
+          {NOMBRE_BLOQUE[bloque.tipo] || bloque.tipo.toUpperCase().replace(/_/g, ' ')}
         </span>
         <span className="text-xs text-muted-foreground/60 font-mono ml-auto">BLOQUE {index + 1}</span>
       </div>
@@ -53,7 +53,7 @@ export function ScriptBlock({ bloque, index, onActualizar, onRegenerarBloque, is
       <div className="grid grid-cols-1 lg:grid-cols-[1fr_380px] gap-3">
         
         {/* Panel izquierdo: Texto del guion */}
-        <div className="relative rounded-xl overflow-hidden border border-border bg-card shadow-sm hover:shadow-md transition-all">
+        <div className="relative rounded-xl overflow-hidden premium-border glass-card shadow-[0_0_15px_rgba(0,0,0,0.05)] hover:shadow-[0_0_20px_rgba(56,189,248,0.1)] transition-all">
           {/* Header del bloque */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-3 border-b border-border bg-muted/30">
             <span className="text-sm font-bold text-foreground line-clamp-1">{bloque.titulo}</span>
@@ -116,7 +116,7 @@ export function ScriptBlock({ bloque, index, onActualizar, onRegenerarBloque, is
         {/* Panel derecho: Lógica de Conversión + Justificación Educativa */}
         <div className="space-y-3">
           {/* Lógica de Conversión (técnica) */}
-          <div className="rounded-xl border overflow-hidden transition-all duration-300 bg-muted/10 border-border shadow-sm">
+          <div className="rounded-xl overflow-hidden transition-all duration-300 glass-card premium-border shadow-sm">
             <button
               onClick={() => setLogicaVisible(!logicaVisible)}
               className="outline-none w-full flex items-center justify-between px-4 py-3 hover:bg-muted/30 transition-colors"
@@ -162,7 +162,7 @@ export function ScriptBlock({ bloque, index, onActualizar, onRegenerarBloque, is
 
           {/* Justificación Educativa (para el cliente) */}
           {bloque.justificacionEducativa && (
-            <div className="rounded-xl border overflow-hidden transition-all duration-300 bg-muted/10 border-border shadow-sm">
+            <div className="rounded-xl overflow-hidden transition-all duration-300 glass-card premium-border shadow-sm">
               <button
                 onClick={() => setEducativoVisible(!educativoVisible)}
                 className="outline-none w-full flex items-center justify-between px-4 py-3 hover:bg-muted/30 transition-colors"

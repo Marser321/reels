@@ -68,7 +68,7 @@ function HookCard({
       transition={{ delay: index * 0.1, duration: 0.35 }}
       onClick={onSeleccionar}
       className={cn(
-        'relative rounded-xl border-2 bg-card cursor-pointer transition-all duration-200',
+        'relative rounded-xl border-2 glass-card cursor-pointer transition-all duration-200',
         'hover:bg-muted/50',
         'shadow-sm hover:shadow-md',
         seleccionado

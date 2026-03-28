@@ -12,11 +12,13 @@ import { HookVariants } from '@/components/HookVariants';
 import { AuditBadge } from '@/components/AuditBadge';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { TeleprompterModal } from '@/components/TeleprompterModal';
+import { BlueprintVisualizer } from '@/components/BlueprintVisualizer';
+import { ExportTemplate } from '@/components/ExportTemplate';
 import { useSearchParams } from 'next/navigation';
 import {
   Sparkles, Settings, FileText, Wand2,
   Download, Copy, PlayCircle, Loader2, ChevronRight,
-  ListTodo, Send, MonitorPlay
+  ListTodo, Send, MonitorPlay, LayoutTemplate
 } from 'lucide-react';
 import type { DatosCliente, BloqueVSL, ResultadoAuditoria } from '@/lib/utils';
 
@@ -30,57 +32,18 @@ const DATOS_INICIALES: DatosCliente = {
   quejasComunes: '',
   propuestaUnica: '',
   pruebaSocial: '',
+  tipoContenido: 'reel',
+  momentoPublicacion: 'tarde',
 };
 
-type EtapaApp = 'cola' | 'configuracion' | 'editor';
+type EtapaApp = 'configuracion' | 'editor';
 
 // ─── Componente principal ──────────────────────────────────────────────────────
 export default function VslGeneratorPage() {
-  const searchParams = useSearchParams();
-  const incomingContactId = searchParams.get('contact_id');
-  
-  const [pestanaActiva, setPestanaActiva] = useState<EtapaApp>('cola');
+  const [pestanaActiva, setPestanaActiva] = useState<EtapaApp>('configuracion');
   const [datosCliente, setDatosCliente] = useState<DatosCliente>(DATOS_INICIALES);
-  const [queue, setQueue] = useState<any[]>([]);
-  const [isLoadingQueue, setIsLoadingQueue] = useState(false);
   const [showTeleprompter, setShowTeleprompter] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
-
-  const cargarCola = useCallback(async () => {
-    setIsLoadingQueue(true);
-    try {
-      const res = await fetch('/api/queue');
-      const data = await res.json();
-      if (data.queue) setQueue(data.queue);
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setIsLoadingQueue(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (pestanaActiva === 'cola') cargarCola();
-  }, [pestanaActiva, cargarCola]);
-
-  const seleccionarClienteDesdeCola = useCallback((item: any) => {
-    setDatosCliente({
-      ...DATOS_INICIALES,
-      ...item.datos_cliente,
-      queueId: item.id
-    });
-    setPestanaActiva('configuracion');
-  }, []);
-
-  // Efecto para Auto-Cargar datos si viene un contact_id por URL (incrustado en iframe GHL)
-  useEffect(() => {
-    if (incomingContactId && queue.length > 0) {
-      const foundClient = queue.find(q => q.contact_id === incomingContactId);
-      if (foundClient && pestanaActiva === 'cola') {
-        seleccionarClienteDesdeCola(foundClient);
-      }
-    }
-  }, [incomingContactId, queue, pestanaActiva, seleccionarClienteDesdeCola]);
 
   const [hooks, setHooks] = useState<{
     hookA: { texto: string; angulo: string; dolor_atacado?: string; por_que_funciona: string; justificacion_educativa?: string };
@@ -99,26 +62,52 @@ export default function VslGeneratorPage() {
     setIsGenerandoVSL(true);
 
     try {
-      // 1. Generar Hooks
-      const hooksRes = fetch('/api/generate/hooks', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ datosCliente }),
-      });
-      // 2. Generar VSL
-      const vslRes = fetch('/api/generate/vsl', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ datosCliente }),
-      });
+      let endpointHooks: string | null = '/api/generate/hooks';
+      let endpointGuion = '/api/generate/vsl';
 
-      const [hooksDataJson, vslDataJson] = await Promise.all([hooksRes, vslRes]);
-      const hooksData = await hooksDataJson.json();
-      const vslData = await vslDataJson.json();
-
-      if (hooksData.exito) {
-        setHooks(hooksData.hooks);
+      if (datosCliente.tipoContenido === 'reel') {
+        endpointHooks = null; 
+        endpointGuion = '/api/generate/reels';
+      } else if (datosCliente.tipoContenido === 'masterclass') {
+        endpointHooks = null;
+        endpointGuion = '/api/generate/masterclass';
+      } else if (datosCliente.tipoContenido === 'soap_opera') {
+        endpointHooks = null;
+        endpointGuion = '/api/generate/soap_opera';
       }
+
+      // 1. Generar Guion Principal
+      const promises = [
+        fetch(endpointGuion, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ datosCliente }),
+        })
+      ];
+
+      // 2. Generar Hooks si aplica
+      if (endpointHooks) {
+        promises.push(
+          fetch(endpointHooks, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ datosCliente }),
+          })
+        );
+      }
+
+      const responses = await Promise.all(promises);
+      const vslData = await responses[0].json();
+
+      if (endpointHooks && responses.length > 1) {
+        const hooksData = await responses[1].json();
+        if (hooksData.exito) {
+          setHooks(hooksData.hooks);
+        }
+      } else {
+        setHooks(null);
+      }
+
       if (vslData.exito) {
         setBloques(vslData.bloques);
         if (vslData.auditoria) setAuditoria(vslData.auditoria);
@@ -181,6 +170,39 @@ export default function VslGeneratorPage() {
     a.click();
   };
 
+  // ─── Exportar PDF Avanzado ──────────────────────────────────────────────────
+  const exportarPDFFinal = async () => {
+    setIsExporting(true);
+    try {
+      // Importación dinámica para evitar errores SSR
+      const html2pdf = (await import('html2pdf.js')).default;
+      
+      const element = document.getElementById('pdf-export-content-wrapper');
+      if (!element) throw new Error('Contenedor PDF no encontrado');
+      
+      // Hacemos visible temporalmente para que html2pdf lo pueda rasterizar bien
+      element.style.display = 'block';
+      
+      const opt = {
+        margin:       0,
+        filename:     `VSL-Blueprint-${datosCliente.nombreNegocio?.replace(/\s+/g, '-') || 'Cliente'}.pdf`,
+        image:        { type: 'jpeg' as const, quality: 0.98 },
+        html2canvas:  { scale: 2, useCORS: true, backgroundColor: '#0A0A0B' },
+        jsPDF:        { unit: 'px', format: [1200, 1600] as [number, number], orientation: 'portrait' as const }
+      };
+
+      await html2pdf().set(opt).from(element).save();
+      
+      element.style.display = 'none';
+      
+    } catch (e) {
+      console.error('Error generando PDF:', e);
+      alert('Hubo un error al generar el PDF. Revisa la consola.');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
   const copiarTodoElGuion = async () => {
     const hookActual = hooks
       ? (hookSeleccionado === 'A' ? hooks.hookA : hookSeleccionado === 'B' ? hooks.hookB : hooks.hookC)
@@ -194,8 +216,9 @@ export default function VslGeneratorPage() {
     await navigator.clipboard.writeText(texto);
   };
 
-  const camposCompletos = datosCliente.nombreNegocio && datosCliente.avatarObjetivo
-    && datosCliente.problemasPrincipal && datosCliente.zonaGeografica;
+  const camposCompletos = !!datosCliente.nombreNegocio && 
+    (datosCliente.tipoContenido === 'masterclass' ? (!!datosCliente.nichoMercado && !!datosCliente.temaGHL) : (!!datosCliente.avatarObjetivo && !!datosCliente.problemasPrincipal)) &&
+    (datosCliente.tipoContenido === 'masterclass' ? true : !!datosCliente.zonaGeografica);
 
   // ─── Render ──────────────────────────────────────────────────────────────────
   return (
@@ -207,7 +230,7 @@ export default function VslGeneratorPage() {
             <img 
               src="/logo.png" 
               alt="ad MediaSolution Logo" 
-              className="h-7 w-auto object-contain dark:drop-shadow-[0_0_15px_rgba(72,142,255,0.2)]" 
+              className="h-7 w-auto object-contain dark:drop-shadow-[0_0_20px_rgba(56,189,248,0.6)]" 
             />
           </div>
           <div className="flex items-center gap-2 text-xs text-foreground/30 font-mono">
@@ -219,13 +242,12 @@ export default function VslGeneratorPage() {
       </header>
 
       {/* Main */}
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6">
-        <div className="flex justify-center mb-10 w-full mx-auto">
-          <div className="flex w-full items-center p-1.5 bg-card/60 border border-border/50 rounded-2xl backdrop-blur-xl shadow-xl">
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-8">
+        <div className="flex justify-center mb-10 w-full mx-auto relative z-10">
+          <div className="flex w-full items-center p-1.5 glass-card rounded-2xl premium-border shadow-2xl">
             {[
-              { value: 'cola', icon: ListTodo, label: 'Cola GHL' },
               { value: 'configuracion', icon: Settings, label: 'Configuración' },
-              { value: 'editor', icon: FileText, label: 'Editor VSL' },
+              { value: 'editor', icon: FileText, label: 'Editor de Guiones' },
             ].map(({ value, icon: Icono, label }) => {
               const isActive = pestanaActiva === value;
               return (
@@ -248,55 +270,6 @@ export default function VslGeneratorPage() {
           </div>
         </div>
 
-        {/* ── TAB 0: Cola GHL ─────────────────────────────────────────────── */}
-        {pestanaActiva === 'cola' && (
-            <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="space-y-5">
-              <div className="rounded-2xl border border-border bg-gradient-to-br from-background to-card p-6">
-                <div className="flex items-start gap-4">
-                  <div className="w-12 h-12 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center">
-                    <ListTodo size={20} className="text-primary" />
-                  </div>
-                  <div>
-                    <h2 className="text-xl font-bold mb-1">Cola de Espera VSL</h2>
-                    <p className="text-sm text-muted-foreground">Clientes importados desde GoHighLevel. Seleccioná uno para generarle su guion.</p>
-                  </div>
-                </div>
-              </div>
-
-              {isLoadingQueue ? (
-                <div className="flex justify-center p-10"><Loader2 className="animate-spin text-muted-foreground" /></div>
-              ) : queue.length === 0 ? (
-                <div className="text-center p-10 border border-border rounded-xl bg-card">
-                  <p className="text-muted-foreground">No hay clientes pendientes en la cola.</p>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 gap-3">
-                  {queue.map((item, i) => (
-                    <motion.div 
-                      key={item.id} 
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ delay: i * 0.05 }}
-                      whileHover={{ scale: 1.01 }}
-                      whileTap={{ scale: 0.98 }}
-                      onClick={() => seleccionarClienteDesdeCola(item)} 
-                      className="p-4 bg-card border border-border rounded-xl cursor-pointer hover:border-primary/50 transition-all flex justify-between items-center group shadow-sm hover:shadow-md"
-                    >
-                      <div>
-                        <p className="font-bold text-foreground text-base flex items-center gap-2">
-                          {item.nombre} <span className="text-xs text-muted-foreground font-normal bg-muted px-2 py-0.5 rounded-full">{item.email}</span>
-                        </p>
-                        <p className="text-sm text-muted-foreground mt-1">
-                          Negocio: <span className="text-foreground/70 font-medium">{item.datos_cliente?.nombreNegocio || 'No definido'}</span>
-                        </p>
-                      </div>
-                      <ChevronRight size={18} className="text-muted-foreground group-hover:text-primary transition-colors" />
-                    </motion.div>
-                  ))}
-                </div>
-              )}
-            </motion.div>
-        )}
 
         {/* ── TAB 1: Configuración ─────────────────────────────────────────── */}
         {pestanaActiva === 'configuracion' && (
@@ -306,20 +279,132 @@ export default function VslGeneratorPage() {
               className="space-y-5"
             >
               {/* Hero intro */}
-              <div className="rounded-2xl border border-border bg-gradient-to-br from-background to-card p-6">
+              <div className="glass-card premium-border rounded-2xl bg-gradient-to-br from-background/80 to-card/80 p-6 relative overflow-hidden">
+                <div className="absolute top-0 right-0 w-64 h-64 bg-primary/10 blur-[80px] rounded-full pointer-events-none" />
                 <div className="flex items-start gap-4">
                   <div className="w-12 h-12 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center flex-shrink-0">
                     <Wand2 size={20} className="text-primary" />
                   </div>
                   <div>
                     <h1 className="text-xl font-bold text-foreground mb-1">
-                      Generá tu guion VSL que convierte
+                      Generador de Guiones Maestros
                     </h1>
                     <p className="text-sm text-muted-foreground leading-relaxed">
-                      Completá los datos de tu cliente. El sistema va a investigar a tu competencia en internet,
+                      Completa los datos de tu cliente. El sistema va a investigar a tu competencia en internet,
                       detectar sus puntos débiles, y generar un guion con ángulos psicológicos específicos.
                     </p>
                   </div>
+                </div>
+              </div>
+
+              {/* Selectores Estratégicos Superiores */}
+              <div className="glass-card rounded-xl p-5 premium-border shadow-md mb-4 relative z-10">
+                <div className="flex flex-col md:flex-row gap-6">
+                  
+                  {/* Selector de Tipo de Contenido */}
+                  <div className="flex-1 space-y-2">
+                    <Label className="text-xs font-bold text-muted-foreground uppercase tracking-widest flex items-center gap-2 mb-2">
+                      <span className="w-1 h-3 bg-primary rounded-full" />
+                      Tipo de Formato
+                    </Label>
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+                      {[
+                        { val: 'reel', label: '📱 Short/Reel Algorítmico' },
+                        { val: 'masterclass', label: '🎓 Masterclass' }
+                      ].map(tipo => (
+                        <button
+                          key={tipo.val}
+                          type="button"
+                          onClick={() => {
+                            setDatosCliente(d => ({ 
+                              ...d, 
+                              tipoContenido: tipo.val as any,
+                              nombreNegocio: tipo.val === 'masterclass' ? 'AD Media Solution' : (d.nombreNegocio === 'AD Media Solution' ? '' : d.nombreNegocio)
+                            }));
+                          }}
+                          className={`p-2 rounded-lg text-xs font-medium border transition-all text-center outline-none ${
+                            (datosCliente.tipoContenido || 'reel') === tipo.val
+                              ? 'bg-primary/15 border-primary/60 text-foreground blue-glow shadow-[0_0_15px_rgba(56,189,248,0.2)]'
+                              : 'bg-input/50 border-border/50 text-muted-foreground hover:bg-input hover:text-foreground'
+                          }`}
+                        >
+                          {tipo.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Selector de Cronobiología / Duración */}
+                  <AnimatePresence>
+                    {datosCliente.tipoContenido === 'reel' && (
+                      <motion.div 
+                        initial={{ opacity: 0, width: 0 }} 
+                        animate={{ opacity: 1, width: 'auto' }}
+                        exit={{ opacity: 0, width: 0 }}
+                        className="flex-1 space-y-2"
+                      >
+                        <Label className="text-xs font-bold text-rose-400 uppercase tracking-widest flex items-center gap-2 mb-2">
+                          <span className="w-1 h-3 bg-rose-500 rounded-full" />
+                          Cronobiología (Hora de Publicación)
+                        </Label>
+                        <div className="grid grid-cols-2 gap-2">
+                          {[
+                            { val: 'manana', label: '🌅 Mañana (Directo/Inspiracional)' },
+                            { val: 'tarde', label: '☀️ Tarde (Contraste/Competencia)' },
+                            { val: 'noche', label: '🌙 Noche (Reflexión/Comunidad)' },
+                            { val: 'madrugada', label: '🦉 3 AM (Secreto/Revelación)' }
+                          ].map(tiempo => (
+                            <button
+                              key={tiempo.val}
+                              type="button"
+                              onClick={() => setDatosCliente(d => ({ ...d, momentoPublicacion: tiempo.val as any }))}
+                              className={`p-2 rounded-lg text-xs font-medium border transition-all text-center outline-none ${
+                                (datosCliente.momentoPublicacion || 'tarde') === tiempo.val
+                                  ? 'bg-rose-500/10 border-rose-500/50 text-foreground shadow-[0_0_10px_rgba(244,63,94,0.1)]'
+                                  : 'bg-input/50 border-border/50 text-muted-foreground hover:bg-input hover:text-foreground'
+                              }`}
+                            >
+                              {tiempo.label}
+                            </button>
+                          ))}
+                        </div>
+                      </motion.div>
+                    )}
+                    {datosCliente.tipoContenido === 'masterclass' && (
+                      <motion.div 
+                        initial={{ opacity: 0, width: 0 }} 
+                        animate={{ opacity: 1, width: 'auto' }}
+                        exit={{ opacity: 0, width: 0 }}
+                        className="flex-1 space-y-2"
+                      >
+                        <Label className="text-xs font-bold text-amber-400 uppercase tracking-widest flex items-center gap-2 mb-2">
+                          <span className="w-1 h-3 bg-amber-500 rounded-full" />
+                          Duración de la Masterclass
+                        </Label>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          {[
+                            { val: '1_hora', label: '⏱️ 1 Hora' },
+                            { val: '1_a_2_horas', label: '⏳ 1 - 2 Horas' },
+                            { val: 'hasta_3_horas', label: '🕰️ Hasta 3 Horas' }
+                          ].map(tiempo => (
+                            <button
+                              key={tiempo.val}
+                              type="button"
+                              onClick={() => setDatosCliente(d => ({ ...d, duracionMasterclass: tiempo.val as any }))}
+                              className={`p-2 rounded-lg text-xs font-medium border transition-all text-center outline-none ${
+                                (datosCliente.duracionMasterclass || '1_hora') === tiempo.val
+                                  ? 'bg-amber-500/10 border-amber-500/50 text-amber-400 shadow-[0_0_10px_rgba(245,158,11,0.15)]'
+                                  : 'bg-input/50 border-border/50 text-muted-foreground hover:bg-input hover:text-foreground'
+                              }`}
+                            >
+                              {tiempo.label}
+                            </button>
+                          ))}
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                  
                 </div>
               </div>
 
@@ -339,20 +424,23 @@ export default function VslGeneratorPage() {
                       <Input
                         value={datosCliente.nombreNegocio}
                         onChange={e => setDatosCliente(d => ({ ...d, nombreNegocio: e.target.value }))}
-                        placeholder="Ej: Taller Mecánico García"
-                        className="bg-input border-border text-foreground placeholder:text-muted-foreground/50 focus:border-primary/50 focus:ring-primary/20"
+                        disabled={datosCliente.tipoContenido === 'masterclass'}
+                        placeholder="Ej: Miami Auto Repair"
+                        className="bg-input border-border text-foreground placeholder:text-muted-foreground/50 focus:border-primary/50 focus:ring-primary/20 disabled:opacity-60 disabled:cursor-not-allowed"
                       />
                     </div>
 
-                    <div className="space-y-1.5">
-                      <Label className="text-xs text-foreground/60">Zona geográfica *</Label>
-                      <Input
-                        value={datosCliente.zonaGeografica}
-                        onChange={e => setDatosCliente(d => ({ ...d, zonaGeografica: e.target.value }))}
-                        placeholder="Ej: Montevideo, Uruguay"
-                        className="bg-input border-border text-foreground placeholder:text-muted-foreground/50 focus:border-primary/50"
-                      />
-                    </div>
+                    {datosCliente.tipoContenido !== 'masterclass' && (
+                      <div className="space-y-1.5">
+                        <Label className="text-xs text-foreground/60">Zona geográfica *</Label>
+                        <Input
+                          value={datosCliente.zonaGeografica}
+                          onChange={e => setDatosCliente(d => ({ ...d, zonaGeografica: e.target.value }))}
+                          placeholder="Ej: Miami, FL"
+                          className="bg-input border-border text-foreground placeholder:text-muted-foreground/50 focus:border-primary/50"
+                        />
+                      </div>
+                    )}
 
                     <div className="space-y-1.5">
                       <Label className="text-xs text-foreground/60">Mecanismo Único de Solución (Por qué tu método funciona) *</Label>
@@ -369,7 +457,7 @@ export default function VslGeneratorPage() {
                       <Textarea
                         value={datosCliente.granPromesa || ''}
                         onChange={e => setDatosCliente(d => ({ ...d, granPromesa: e.target.value }))}
-                        placeholder="Ej: Arreglamos tu auto en 48hs o no pagás la mano de obra."
+                        placeholder="Ej: Reparamos tu auto en 48hs o no pagas la mano de obra."
                         className="bg-input border-border text-foreground placeholder:text-muted-foreground/50 focus:border-primary/50 min-h-[70px] resize-none"
                       />
                     </div>
@@ -394,8 +482,36 @@ export default function VslGeneratorPage() {
                       />
                     </div>
                     
+                    <div className="space-y-2 mb-4">
+                      <Label className="text-xs text-sky-400 font-semibold flex items-center gap-1.5 uppercase tracking-widest mb-1">
+                        <span className="w-1.5 h-1.5 rounded-full bg-sky-500"></span>
+                        Objetivo Principal del Guion
+                      </Label>
+                      <div className="grid grid-cols-2 gap-2">
+                        {[
+                          { val: 'Venta Directa / Conversión', label: '💰 Venta / Conversión' },
+                          { val: 'Generar Comunidad y Lealtad', label: '🤝 Comunidad y Lealtad' },
+                          { val: 'Educar y Construir Autoridad', label: '🎓 Educación / Autoridad' },
+                          { val: 'Historia de Superación e Inspiración', label: '📖 Historia / Conexión' }
+                        ].map(obj => (
+                          <button
+                            key={obj.label}
+                            type="button"
+                            onClick={() => setDatosCliente(d => ({ ...d, objetivoComunicacion: obj.val }))}
+                            className={`p-2 rounded-lg text-xs font-medium border transition-all text-center outline-none ${
+                              (datosCliente.objetivoComunicacion || 'Venta Directa / Conversión') === obj.val
+                                ? 'bg-sky-500/10 border-sky-500/50 text-sky-400 drop-shadow-[0_0_8px_rgba(56,189,248,0.3)]'
+                                : 'bg-input/50 border-border/50 text-muted-foreground hover:bg-input hover:text-foreground'
+                            }`}
+                          >
+                            {obj.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
                     <div className="space-y-2">
-                      <Label className="text-xs text-foreground/60">Tono de Comunicación VSL</Label>
+                      <Label className="text-xs text-foreground/60">Tono de Comunicación</Label>
                       <div className="grid grid-cols-2 gap-2">
                         {[
                           { val: '', label: 'Directo y casual' },
@@ -426,57 +542,244 @@ export default function VslGeneratorPage() {
                   <div className="glass-card rounded-xl p-5 space-y-4 premium-border">
                     <h2 className="text-xs font-bold text-muted-foreground uppercase tracking-widest flex items-center gap-2">
                       <span className="w-1 h-3 bg-primary rounded-full" />
-                      Avatar y problema
+                      {datosCliente.tipoContenido === 'masterclass' ? 'Segmentación GHL y Novedades' : 'Avatar y problema'}
                     </h2>
 
-                    <div className="space-y-1.5">
-                      <Label className="text-xs text-foreground/60">Público objetivo (avatar) *</Label>
-                      <Textarea
-                        value={datosCliente.avatarObjetivo}
-                        onChange={e => setDatosCliente(d => ({ ...d, avatarObjetivo: e.target.value }))}
-                        placeholder="Ej: Dueños de autos de clase media, 30-55 años, poco tiempo libre, desconfían de los talleres"
-                        className="bg-input border-border text-foreground placeholder:text-muted-foreground/50 focus:border-primary/50 min-h-[90px] resize-none"
-                      />
-                    </div>
+                    {datosCliente.tipoContenido !== 'masterclass' ? (
+                      <>
+                        <div className="space-y-1.5">
+                          <Label className="text-xs text-foreground/60">Público objetivo (avatar) *</Label>
+                          <Textarea
+                            value={datosCliente.avatarObjetivo}
+                            onChange={e => setDatosCliente(d => ({ ...d, avatarObjetivo: e.target.value }))}
+                            placeholder="Ej: Dueños de autos de clase media, 30-55 años, poco tiempo libre, desconfían de los talleres"
+                            className="bg-input border-border text-foreground placeholder:text-muted-foreground/50 focus:border-primary/50 min-h-[90px] resize-none"
+                          />
+                        </div>
 
-                    <div className="space-y-1.5">
-                      <Label className="text-xs text-foreground/60">Problema principal que resolvés *</Label>
-                      <Textarea
-                        value={datosCliente.problemasPrincipal}
-                        onChange={e => setDatosCliente(d => ({ ...d, problemasPrincipal: e.target.value }))}
-                        placeholder="Ej: Los talleres tradicionales cobran de más, no dan presupuestos claros y tardan semanas"
-                        className="bg-input border-border text-foreground placeholder:text-muted-foreground/50 focus:border-primary/50 min-h-[90px] resize-none"
-                      />
-                    </div>
+                        <div className="space-y-1.5">
+                          <Label className="text-xs text-foreground/60">Problema principal que resuelves *</Label>
+                          <Textarea
+                            value={datosCliente.problemasPrincipal}
+                            onChange={e => setDatosCliente(d => ({ ...d, problemasPrincipal: e.target.value }))}
+                            placeholder="Ej: Los talleres tradicionales cobran de más, no dan presupuestos claros y tardan semanas"
+                            className="bg-input border-border text-foreground placeholder:text-muted-foreground/50 focus:border-primary/50 min-h-[90px] resize-none"
+                          />
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="space-y-2">
+                          <Label className="text-xs text-foreground/60">Nicho de Mercado (Cliente GHL) *</Label>
+                          <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
+                            {['Agencias Digitales', 'Finanzas/Seguros', 'Bienes Raíces', 'Clínicas/Salud', 'Ecommerce', 'General'].map(nicho => (
+                              <button
+                                key={nicho} type="button"
+                                onClick={() => setDatosCliente(d => ({ 
+                                  ...d, 
+                                  nichoMercado: nicho, 
+                                  avatarObjetivo: `Dueños de negocios y tomadores de decisión en el sector de ${nicho}` 
+                                }))}
+                                className={`p-2 rounded-lg text-xs font-medium border transition-all text-center outline-none ${
+                                  datosCliente.nichoMercado === nicho
+                                    ? 'bg-primary/10 border-primary/50 text-foreground blue-glow'
+                                    : 'bg-input/50 border-border/50 text-muted-foreground hover:bg-input hover:text-foreground'
+                                }`}
+                              >
+                                {nicho}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="space-y-2 mt-4">
+                          <Label className="text-xs text-foreground/60">Tema GHL Principal (Dolor/Cuello de Botella) *</Label>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {[
+                              'Automatizaciones (Workflows)', 
+                              'Inteligencia Artificial (Bots)', 
+                              'Gestión de Contactos (CRM)', 
+                              'Tareas y Pipelines (Ventas)'
+                            ].map(tema => (
+                              <button
+                                key={tema} type="button"
+                                onClick={() => setDatosCliente(d => ({ 
+                                  ...d, 
+                                  temaGHL: tema, 
+                                  problemasPrincipal: `Dificultades escalando, perdiendo prospectos o atascados en procesos manuales relacionados con ${tema} en GoHighLevel.` 
+                                }))}
+                                className={`p-2 rounded-lg text-xs font-medium border transition-all text-center outline-none ${
+                                  datosCliente.temaGHL === tema
+                                    ? 'bg-rose-500/10 border-rose-500/50 text-foreground shadow-[0_0_10px_rgba(244,63,94,0.1)]'
+                                    : 'bg-input/50 border-border/50 text-muted-foreground hover:bg-input hover:text-foreground'
+                                }`}
+                              >
+                                {tema}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5 mt-4">
+                          <Label className="text-xs text-sky-400 font-bold flex items-center gap-2">
+                            <Sparkles size={12}/> Nuevas Integraciones GHL (Opcional)
+                          </Label>
+                          <Textarea
+                            value={datosCliente.novedadesGHL || ''}
+                            onChange={e => setDatosCliente(d => ({ ...d, novedadesGHL: e.target.value }))}
+                            placeholder="Ej: Nueva integración nativa con WhatsApp, o nueva vista de comunidades..."
+                            className="bg-input border-border text-foreground placeholder:text-muted-foreground/50 focus:border-sky-500/50 min-h-[60px] resize-none text-sm"
+                          />
+                          <p className="text-[10px] text-muted-foreground/50">Ingresa novedades recientes del equipo core de GHL para mantener el contenido a la vanguardia e innovador.</p>
+                        </div>
+                      </>
+                    )}
+                    
+                    <AnimatePresence>
+                      {datosCliente.tipoContenido === 'masterclass' && (
+                        <motion.div 
+                          className="space-y-4 pt-2 border-t border-border/50 mt-4"
+                          initial={{ opacity: 0, height: 0 }} 
+                          animate={{ opacity: 1, height: 'auto' }} 
+                          exit={{ opacity: 0, height: 0 }}
+                        >
+                          <div className="space-y-1.5 mt-4">
+                            <Label className="text-xs text-rose-400">El Problema Antiguo (El Mundo Manual / Pre-GHL)</Label>
+                            <Textarea
+                              value={datosCliente.problemaAntiguo || ''}
+                              onChange={e => setDatosCliente(d => ({ ...d, problemaAntiguo: e.target.value }))}
+                              placeholder="Ej: Usar Excel, perder leads por falta de seguimiento y procesos no escalables..."
+                              className="bg-input border-border text-foreground placeholder:text-muted-foreground/50 focus:border-rose-500/50 min-h-[70px] resize-none"
+                            />
+                          </div>
+                          
+                          <div className="space-y-1.5">
+                            <Label className="text-xs text-emerald-400">Solución Tecnológica (La Nueva Forma en GHL)</Label>
+                            <Textarea
+                              value={datosCliente.solucionTech || ''}
+                              onChange={e => setDatosCliente(d => ({ ...d, solucionTech: e.target.value }))}
+                              placeholder="Ej: Pipeline automatizado que envía SMS y correos instantáneos 24/7..."
+                              className="bg-input border-border text-foreground placeholder:text-muted-foreground/50 focus:border-emerald-500/50 min-h-[70px] resize-none"
+                            />
+                          </div>
+
+                          <div className="space-y-2 mt-4 pt-2 border-t border-border/20">
+                            <Label className="text-xs text-fuchsia-400 font-bold flex items-center gap-2">
+                              Sintetizar / Scrapear Ideas de Contenido
+                            </Label>
+                            <p className="text-[10px] text-muted-foreground/60 -mt-1 mb-2">
+                              Arma bloques rápidos. Actúa como traductor de innovación técnica a ROI de negocio.
+                            </p>
+                            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+                              <Button 
+                                size="sm" variant="outline" type="button" 
+                                onClick={() => setDatosCliente(d => ({ ...d, ideasContenido: (d.ideasContenido ? d.ideasContenido + '\n' : '') + `💡 ${d.problemaAntiguo || 'El método lento'} vs Automatización GHL` }))}
+                                className="text-xs h-8 border-border hover:bg-fuchsia-500/10 hover:text-fuchsia-400 px-2"
+                              >
+                                + Contraste
+                              </Button>
+                              <Button 
+                                size="sm" variant="outline" type="button" 
+                                onClick={() => setDatosCliente(d => ({ ...d, ideasContenido: (d.ideasContenido ? d.ideasContenido + '\n' : '') + `💸 Cómo ahorrar miles de horas usando ${d.temaGHL || 'la automatización'}` }))}
+                                className="text-xs h-8 border-border hover:bg-emerald-500/10 hover:text-emerald-400 px-2"
+                              >
+                                + Costo/Tiempo
+                              </Button>
+                              <Button 
+                                size="sm" variant="outline" type="button" 
+                                onClick={() => setDatosCliente(d => ({ ...d, ideasContenido: (d.ideasContenido ? d.ideasContenido + '\n' : '') + `🚀 El paso a paso para configurar esto en GHL desde cero` }))}
+                                className="text-xs h-8 border-border hover:bg-sky-500/10 hover:text-sky-400 px-2"
+                              >
+                                + Tutorial
+                              </Button>
+                              <Button 
+                                size="sm" variant="outline" type="button" 
+                                onClick={() => setDatosCliente(d => ({ ...d, ideasContenido: '' }))}
+                                className="text-xs h-8 border-border hover:bg-red-500/10 hover:text-red-400 px-2"
+                              >
+                                Limpiar
+                              </Button>
+                            </div>
+                            <Textarea
+                              value={datosCliente.ideasContenido || ''}
+                              onChange={e => setDatosCliente(d => ({ ...d, ideasContenido: e.target.value }))}
+                              placeholder="Ideas para sintetizar..."
+                              className="bg-input border-border text-foreground placeholder:text-muted-foreground/50 focus:border-fuchsia-500/50 min-h-[80px] resize-none text-sm mt-2"
+                            />
+                          </div>
+                        </motion.div>
+                      )}
+                      
+                      {datosCliente.tipoContenido === 'soap_opera' && (
+                        <motion.div 
+                          className="space-y-4 pt-2 border-t border-border/50 mt-4"
+                          initial={{ opacity: 0, height: 0 }} 
+                          animate={{ opacity: 1, height: 'auto' }} 
+                          exit={{ opacity: 0, height: 0 }}
+                        >
+                          <div className="space-y-1.5 mt-4">
+                            <Label className="text-xs text-fuchsia-400">Mito de la Industria (El Enemigo Invisible)</Label>
+                            <Textarea
+                              value={datosCliente.mitoIndustria || ''}
+                              onChange={e => setDatosCliente(d => ({ ...d, mitoIndustria: e.target.value }))}
+                              placeholder="Ej: La gente cree que para bajar de peso tiene que dejar los carbohidratos"
+                              className="bg-input border-border text-foreground placeholder:text-muted-foreground/50 focus:border-fuchsia-500/50 min-h-[70px] resize-none"
+                            />
+                          </div>
+                          
+                          <div className="space-y-1.5">
+                            <Label className="text-xs text-amber-400">Muro Emocional (El 'Save the Cat' de tu audiencia)</Label>
+                            <Textarea
+                              value={datosCliente.muroEmocional || ''}
+                              onChange={e => setDatosCliente(d => ({ ...d, muroEmocional: e.target.value }))}
+                              placeholder="Ej: Sienten vergüenza al ir a la playa porque lo intentaron todo y fracasaron"
+                              className="bg-input border-border text-foreground placeholder:text-muted-foreground/50 focus:border-amber-500/50 min-h-[70px] resize-none"
+                            />
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <Label className="text-xs text-emerald-400">Epifanía (El momento "Aha!" del Mecanismo Único)</Label>
+                            <Textarea
+                              value={datosCliente.epifania || ''}
+                              onChange={e => setDatosCliente(d => ({ ...d, epifania: e.target.value }))}
+                              placeholder="Ej: Descubrí que el problema no era la dieta, sino la leptina..."
+                              className="bg-input border-border text-foreground placeholder:text-muted-foreground/50 focus:border-emerald-500/50 min-h-[70px] resize-none"
+                            />
+                          </div>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
                   </div>
 
                   {/* Información manual del mercado */}
-                  <div className="glass-card rounded-xl p-5 space-y-3 premium-border">
-                    <h2 className="text-xs font-bold text-muted-foreground uppercase tracking-widest flex items-center gap-2">
-                       <span className="w-1 h-3 bg-primary rounded-full" />
-                       Investigación de Mercado
-                    </h2>
+                  {datosCliente.tipoContenido !== 'masterclass' && (
+                    <div className="glass-card rounded-xl p-5 space-y-3 premium-border">
+                      <h2 className="text-xs font-bold text-muted-foreground uppercase tracking-widest flex items-center gap-2">
+                         <span className="w-1 h-3 bg-primary rounded-full" />
+                         Investigación de Mercado
+                      </h2>
 
-                    <div className="space-y-1.5">
-                      <Label className="text-xs text-foreground/60">¿Qué hace mal tu competencia? (Opcional)</Label>
-                      <Textarea
-                        value={datosCliente.competidoresInfo || ''}
-                        onChange={e => setDatosCliente(d => ({ ...d, competidoresInfo: e.target.value }))}
-                        placeholder="Ej: Tardan mucho, no dan presupuestos fijos, atienden mal..."
-                        className="bg-input border-border text-foreground placeholder:text-muted-foreground/50 focus:border-primary/50 min-h-[70px] resize-none text-sm"
-                      />
-                    </div>
+                      <div className="space-y-1.5">
+                        <Label className="text-xs text-foreground/60">¿Qué hace mal tu competencia? (Opcional)</Label>
+                        <Textarea
+                          value={datosCliente.competidoresInfo || ''}
+                          onChange={e => setDatosCliente(d => ({ ...d, competidoresInfo: e.target.value }))}
+                          placeholder="Ej: Tardan mucho, no dan presupuestos fijos, atienden mal..."
+                          className="bg-input border-border text-foreground placeholder:text-muted-foreground/50 focus:border-primary/50 min-h-[70px] resize-none text-sm"
+                        />
+                      </div>
 
-                    <div className="space-y-1.5">
-                      <Label className="text-xs text-foreground/60">Quejas comunes de tu sector (Opcional)</Label>
-                      <Textarea
-                        value={datosCliente.quejasComunes || ''}
-                        onChange={e => setDatosCliente(d => ({ ...d, quejasComunes: e.target.value }))}
-                        placeholder="Ej: La gente tiene miedo a que le cobren de más sin saber por qué..."
-                        className="bg-input border-border text-foreground placeholder:text-muted-foreground/50 focus:border-primary/50 min-h-[70px] resize-none text-sm"
-                      />
+                      <div className="space-y-1.5">
+                        <Label className="text-xs text-foreground/60">Quejas comunes de tu sector (Opcional)</Label>
+                        <Textarea
+                          value={datosCliente.quejasComunes || ''}
+                          onChange={e => setDatosCliente(d => ({ ...d, quejasComunes: e.target.value }))}
+                          placeholder="Ej: La gente tiene miedo a que le cobren de más sin saber por qué..."
+                          className="bg-input border-border text-foreground placeholder:text-muted-foreground/50 focus:border-primary/50 min-h-[70px] resize-none text-sm"
+                        />
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </div>
               </div>
 
@@ -490,18 +793,18 @@ export default function VslGeneratorPage() {
                   {isGenerandoVSL ? (
                     <>
                       <Loader2 size={15} className="animate-spin mr-2" />
-                      Generando Guion VSL...
+                      Generando Guion...
                     </>
                   ) : (
                     <>
                       <Sparkles size={15} className="mr-2" />
-                      Generar Guion VSL Mágico
+                      Generar {datosCliente.tipoContenido === 'masterclass' ? 'Masterclass' : 'Short/Reel'}
                       <ChevronRight size={14} className="ml-1" />
                     </>
                   )}
                 </Button>
                 {!camposCompletos && (
-                  <p className="text-xs text-foreground/30">Completá los campos obligatorios (*)</p>
+                  <p className="text-xs text-foreground/30">Completa los campos obligatorios (*)</p>
                 )}
               </div>
             </motion.div>
@@ -518,10 +821,10 @@ export default function VslGeneratorPage() {
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div>
                   <h2 className="text-lg font-bold text-foreground">
-                    {datosCliente.nombreNegocio ? `VSL: ${datosCliente.nombreNegocio}` : 'Editor de Guion VSL'}
+                    {datosCliente.nombreNegocio ? `Guion: ${datosCliente.nombreNegocio}` : 'Editor de Guiones Maestros'}
                   </h2>
                   <p className="text-xs text-foreground/35 mt-0.5">
-                    Editá cada bloque. El panel rojo muestra la lógica de conversión detrás de cada sección.
+                    Edita cada bloque. El panel rojo muestra la lógica de conversión detrás de cada sección.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -558,15 +861,15 @@ export default function VslGeneratorPage() {
 
               {bloques.length === 0 ? (
                 /* Estado vacío */
-                <div className="rounded-2xl border border-border bg-card p-12 text-center premium-border">
+                <div className="glass-card premium-border rounded-2xl p-12 text-center">
                   <div className="w-14 h-14 rounded-full bg-primary/10 border border-primary/20 flex items-center justify-center mx-auto mb-4">
-                    <FileText size={22} className="text-primary/60" />
+                    <FileText size={22} className="text-primary/80" />
                   </div>
                   <h3 className="text-base font-semibold text-foreground/60 mb-2">
                     El guion aún no fue generado
                   </h3>
                   <p className="text-sm text-foreground/30 mb-5">
-                    Completá la configuración e iniciá la investigación para generar tu VSL
+                    Completa la configuración e inicia la generación para ver el guion.
                   </p>
                   <Button
                     onClick={() => setPestanaActiva('configuracion')}
@@ -580,7 +883,7 @@ export default function VslGeneratorPage() {
                 <div className="space-y-5">
                   {/* Selector de Hooks A/B/C */}
                   {hooks && (
-                    <div className="glass-card rounded-2xl p-5 border border-border">
+                    <div className="glass-card premium-border rounded-2xl p-5">
                       <HookVariants
                         hookA={hooks.hookA}
                         hookB={hooks.hookB}
@@ -615,11 +918,11 @@ export default function VslGeneratorPage() {
                   </div>
 
                   {/* Footer del guion */}
-                  <div className="rounded-xl border border-border bg-card p-4 flex flex-col sm:flex-row items-center justify-between gap-4">
+                  <div className="glass-card premium-border rounded-xl p-4 flex flex-col sm:flex-row items-center justify-between gap-4">
                     <p className="text-xs text-foreground/25">
                       Guion generado con VSL Generator Pro · {new Date().toLocaleDateString('es-UY')}
                     </p>
-                    <div className="flex items-center gap-3">
+                    <div className="flex flex-wrap items-center gap-2 sm:gap-3">
                       <Button size="sm" variant="outline" onClick={generarGuionTotal}>
                         <RefreshCwIcon size={11} className="mr-1.5" />
                         Regenerar
@@ -627,34 +930,11 @@ export default function VslGeneratorPage() {
                       <Button
                         size="sm"
                         disabled={isExporting}
-                        onClick={async () => {
-                          setIsExporting(true);
-                          try {
-                            const res = await fetch('/api/webhooks/ghl-outbound', {
-                              method: 'POST',
-                              headers: {'Content-Type': 'application/json'},
-                              body: JSON.stringify({
-                                queueId: datosCliente.queueId,
-                                contactId: queue.find(q => q.id === datosCliente.queueId)?.contact_id || 'manual',
-                                vslPayload: { bloques, hooks }
-                              })
-                            });
-                            if (res.ok) {
-                              setPestanaActiva('cola');
-                              cargarCola(); // Refrescar cola
-                            } else {
-                              console.error("Error exportando a GHL.");
-                            }
-                          } catch (e) {
-                            console.error(e);
-                          } finally {
-                            setIsExporting(false);
-                          }
-                        }}
-                        className="bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-500/20 px-6 font-bold"
+                        onClick={exportarPDFFinal}
+                        className="bg-red-600 hover:bg-red-500 text-white shadow-lg shadow-red-500/20 px-4 font-bold"
                       >
-                        {isExporting ? <Loader2 size={14} className="animate-spin mr-2" /> : <Send size={14} className="mr-2" />}
-                        Aprobar y Enviar a GHL
+                        {isExporting ? <Loader2 size={14} className="animate-spin mr-2" /> : <Download size={14} className="mr-2" />}
+                        Generar PDF
                       </Button>
                     </div>
                   </div>
@@ -662,7 +942,17 @@ export default function VslGeneratorPage() {
               )}
             </motion.div>
         )}
+
       </main>
+
+      {/* ── CONTENEDOR OCULTO PARA EXPORTACIÓN PDF ────────────────────── */}
+      <div id="pdf-export-content-wrapper" style={{ display: 'none', position: 'absolute', top: '-9999px', left: '-9999px' }}>
+        <ExportTemplate 
+          datosCliente={datosCliente} 
+          bloques={bloques} 
+          hookActual={hooks ? (hookSeleccionado === 'A' ? hooks.hookA : hookSeleccionado === 'B' ? hooks.hookB : hooks.hookC) : null}
+        />
+      </div>
 
       <TeleprompterModal 
         isOpen={showTeleprompter} 

@@ -74,7 +74,7 @@ export function AuditBadge({ auditoria }: AuditBadgeProps) {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -4, scale: 0.95 }}
             transition={{ duration: 0.15 }}
-            className="absolute right-0 top-full mt-2 z-50 w-72 rounded-xl border border-border bg-card shadow-xl p-4 space-y-3"
+            className="absolute right-0 top-full mt-2 z-50 w-72 rounded-xl glass-card premium-border shadow-[0_15px_40px_rgba(0,0,0,0.5)] p-4 space-y-3"
           >
             {/* Título */}
             <div className="flex items-center justify-between">
